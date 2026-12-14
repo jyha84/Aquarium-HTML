@@ -456,15 +456,15 @@ function shrimpShell(hue, rim) {
 // Pose on the GPU so none of the thousands of small vertices need per-frame uploads.
 function shellMaterial(pose, seed, crystal) {
   const material=new THREE.MeshStandardMaterial({
-    vertexColors:true, transparent:true, roughness:.32, envMapIntensity:.64,
+    vertexColors:true, transparent:true, roughness:crystal ? .27 : .32, envMapIntensity:.64,
   });
   material.onBeforeCompile = shader => {
     waterLitShader(shader);
     shader.uniforms.pose = {value:pose};
     shader.uniforms.seed = {value:seed};
     shader.uniforms.crystal = {value:crystal ? 1 : 0};
-    shader.uniforms.bandRed = {value:new THREE.Color('#d1161d')};
-    shader.uniforms.bandIvory = {value:new THREE.Color('#fff8ec')};
+    shader.uniforms.bandRed = {value:new THREE.Color('#bb282b')};
+    shader.uniforms.bandIvory = {value:new THREE.Color('#f1e6db')};
     shader.vertexShader = shader.vertexShader.replace('#include <common>', `
       #include <common>
       attribute vec3 joint;
@@ -547,20 +547,34 @@ function shellMaterial(pose, seed, crystal) {
         diffuseColor.rgb+=vec3(.46,.34,.2)*(.42*band+.25*speck);
         diffuseColor.a*=1.-.16*skirt-.18*palePatch;
         if (crystal>.5) {
-          // Crosswise pigment follows the curved shell, not the camera.
-          float x=surfacePoint.x+.032*plateUV.y+.012*(mottling-.5);
-          float white=max(smoothstep(-.329,-.316,x)*(1.-smoothstep(-.259,-.245,x)),
-            smoothstep(-.173,-.159,x)*(1.-smoothstep(-.069,-.055,x)));
-          white=max(white,smoothstep(.011,.026,x)*(1.-smoothstep(.128,.145,x)));
-          vec3 enamel=mix(bandRed*(.81+.25*stain),bandIvory*(.77+.2*stain),white);
-          diffuseColor.rgb=mix(enamel,enamel*.72+.22*bandIvory,.37*skirt)
-            +bandIvory*(.1*band+.024*speck);
-          diffuseColor.a=mix(.91,.99,white)*mix(1.,.9,skirt);
+          // The pigment follows the shell. Frayed edges and clear margins
+          // reveal the inner tissue instead of making each plate look painted.
+          float midFleck=pigment(q*52.+.17*warp);
+          float chips=pigment(q*157.+.23*warp);
+          float bend=surfacePoint.z*.21 + .052*plateUV.y*plateUV.y;
+          float x=surfacePoint.x + bend + .039*(midFleck-.5) + .014*(chips-.5);
+          float ivory=max(smoothstep(-.353,-.301,x)*(1.-smoothstep(-.272,-.23,x)),
+            smoothstep(-.197,-.138,x)*(1.-smoothstep(-.087,-.032,x)));
+          ivory=max(ivory,smoothstep(-.012,.057,x)*(1.-smoothstep(.117,.181,x)));
+          float pigmentEdge=4.*ivory*(1.-ivory);
+          float shellLip=smoothstep(.38,.96,plateUV.y+.12*(midFleck-.5));
+          float clearPatch=smoothstep(.54,.81,midFleck)*(.23+.47*shellLip);
+          float transmission=clamp(.57*shellLip+.37*clearPatch+.46*pigmentEdge,0.,.88);
+          vec3 redChromatophores=mix(bandRed*.67,mix(bandRed,bandIvory,.24),.37*stain+.32*chips);
+          vec3 milkyDeposit=bandIvory*(.66+.28*midFleck+.13*fine);
+          vec3 shellColor=mix(redChromatophores,milkyDeposit,ivory);
+          diffuseColor.rgb=mix(shellColor,mix(shellColor,bandIvory,.42),.46*transmission)
+            +bandIvory*(.075*band+.015*speck);
+          diffuseColor.a=mix(.77,.91,ivory)*(1.-.68*transmission);
         }
       } else if (abs(surfacePoint.w-5.)<.1) {
         float grain=pigment(surfacePoint.xz*145.+seed);
         diffuseColor.rgb*=.7+.52*grain;
         diffuseColor.a*=.79+.2*grain;
+        if (crystal>.5) {
+          float margin=smoothstep(.4,1.,plateUV.x);
+          diffuseColor.a*=mix(.89,.55,margin)*(.84+.16*grain);
+        }
       } else if (abs(surfacePoint.w-7.)<.1) {
         diffuseColor.rgb+=vec3(.009,.005,.001)*pigment(surfacePoint.xy*475.);
       }
