@@ -374,7 +374,7 @@ function shrimpShell(hue, rim) {
     for (let i=0;i<4;i++){
       const x=.258+i*.011;
       tube([[x,.164,s*.029],[x+.012,.128,s*.033],[x+.033,.112,s*.024],[x+.061,.1+i*.003,s*.018]],
-        [.006,.004,.002,.00036],jointTint,4,i*1.6,.79);
+        [.006,.004,.002,.00036],jointTint,10,i*1.6,.79);
     }
   }
 
@@ -454,7 +454,7 @@ function shrimpShell(hue, rim) {
 }
 
 // Pose on the GPU so none of the thousands of small vertices need per-frame uploads.
-function shellMaterial(pose, seed) {
+function shellMaterial(pose, seed, crystal) {
   const material=new THREE.MeshStandardMaterial({
     vertexColors:true, transparent:true, roughness:.32, envMapIntensity:.64,
   });
@@ -462,6 +462,9 @@ function shellMaterial(pose, seed) {
     waterLitShader(shader);
     shader.uniforms.pose = {value:pose};
     shader.uniforms.seed = {value:seed};
+    shader.uniforms.crystal = {value:crystal ? 1 : 0};
+    shader.uniforms.bandRed = {value:new THREE.Color('#d1161d')};
+    shader.uniforms.bandIvory = {value:new THREE.Color('#fff8ec')};
     shader.vertexShader = shader.vertexShader.replace('#include <common>', `
       #include <common>
       attribute vec3 joint;
@@ -471,18 +474,27 @@ function shellMaterial(pose, seed) {
       #include <begin_vertex>
       float t=pose.x, gait=pose.y, walk=pose.z, flick=pose.w;
       float part=joint.x, f=joint.y, offset=joint.z;
+      float swim=clamp(-walk,0.,1.);
+      walk=max(0.,walk);
       surfacePoint=vec4(position,part); plateUV=joint.yz;
       if (part==1.) {
         float stride=gait+offset;
         transformed.x+=.038*walk*sin(stride)*f;
         transformed.y+=.033*walk*max(0.,cos(stride))*f;
+        transformed.x-=.037*swim*f;
+        transformed.y+=.048*swim*f;
+        transformed.z=mix(transformed.z,transformed.z*.69,swim*f);
       } else if (part==2. || part==3.) {
         float scoop=t*10.8+offset+.94*sin(3.3*t+offset);
         float gather=.5+.5*sin(scoop);
         float w=part==3.?1.:f;
-        transformed.x+=w*(.024*cos(scoop)-.017+.012*gather);
-        transformed.y+=w*.093*gather;
+        transformed.x+=w*((1.-swim)*(.024*cos(scoop)-.017+.012*gather)-.037*swim);
+        transformed.y+=w*mix(.093*gather,.056,swim);
       } else if (part==4.) {
+        float sweep=mix(17.,32.,swim)*t+offset;
+        transformed.x+=mix(.015,.045,swim)*f*sin(sweep);
+        transformed.y+=mix(.005,.021,swim)*f*cos(sweep);
+      } else if (part==10.) {
         transformed.x+=.015*f*sin(17.*t+offset);
         transformed.y+=.005*f*cos(17.*t+offset);
       } else if (part==8.) {
@@ -502,7 +514,8 @@ function shellMaterial(pose, seed) {
     shader.fragmentShader=shader.fragmentShader.replace('#include <common>',`
       #include <common>
       varying vec4 surfacePoint; varying vec2 plateUV;
-      uniform float seed;
+      uniform float seed, crystal;
+      uniform vec3 bandRed, bandIvory;
       float fleck(vec2 q) {
         vec3 p=fract(q.xyx*vec3(.1031,.1030,.0973));
         p+=dot(p,p.yzx+33.33);
@@ -533,6 +546,17 @@ function shellMaterial(pose, seed) {
         diffuseColor.rgb=mix(pigmentColor,clearTint,.58*skirt+palePatch*.4);
         diffuseColor.rgb+=vec3(.46,.34,.2)*(.42*band+.25*speck);
         diffuseColor.a*=1.-.16*skirt-.18*palePatch;
+        if (crystal>.5) {
+          // Crosswise pigment follows the curved shell, not the camera.
+          float x=surfacePoint.x+.032*plateUV.y+.012*(mottling-.5);
+          float white=max(smoothstep(-.329,-.316,x)*(1.-smoothstep(-.259,-.245,x)),
+            smoothstep(-.173,-.159,x)*(1.-smoothstep(-.069,-.055,x)));
+          white=max(white,smoothstep(.011,.026,x)*(1.-smoothstep(.128,.145,x)));
+          vec3 enamel=mix(bandRed*(.81+.25*stain),bandIvory*(.77+.2*stain),white);
+          diffuseColor.rgb=mix(enamel,enamel*.72+.22*bandIvory,.37*skirt)
+            +bandIvory*(.1*band+.024*speck);
+          diffuseColor.a=mix(.91,.99,white)*mix(1.,.9,skirt);
+        }
       } else if (abs(surfacePoint.w-5.)<.1) {
         float grain=pigment(surfacePoint.xz*145.+seed);
         diffuseColor.rgb*=.7+.52*grain;
@@ -551,6 +575,7 @@ function createColony(scene, camera, food, invalidate, initial) {
   const cherry=['체리새우','#c8100e','#ffbf88'];
   const blue=['블루드림','#075399','#7ce5f4'];
   const gold=['옐로우 새우','#f18b08','#fff18b'];
+  const crs=['CRS · 크리스탈 레드','#ba1219','#ffe5d5',true];
   // Small, separate clearings in front of the rocks. The walking paths stay on sand.
   const patches=[
     [cherry,-3.49,2.025,.72,3.31,.36,.21],
@@ -558,6 +583,7 @@ function createColony(scene, camera, food, invalidate, initial) {
     [gold,-1.07,.28,.68,2.88,.6,.33],
     [cherry,2.43,2.58,.67,.19,.57,.26],
     [cherry,-.44,1.55,.84,.12,.63,.35],
+    [crs,-2.35,2.36,.73,.12,.62,.33],
   ];
   const shade=new THREE.ShaderMaterial({
     transparent:true, depthWrite:false,
@@ -578,10 +604,10 @@ function createColony(scene, camera, food, invalidate, initial) {
   });
   const pad=new THREE.PlaneGeometry(1.18,.46,10,4).rotateX(-Math.PI/2);
   const geometries=new Map();
-  const colony=patches.map(([[name,hue,rim],x,z,size,yaw,rx,rz],i)=>{
+  const colony=patches.map(([[name,hue,rim,crystal],x,z,size,yaw,rx,rz],i)=>{
     if(!geometries.has(hue)) geometries.set(hue,shrimpShell(hue,rim));
     const pose=new THREE.Vector4();
-    const mesh=new THREE.Mesh(geometries.get(hue),shellMaterial(pose,i*.73));
+    const mesh=new THREE.Mesh(geometries.get(hue),shellMaterial(pose,i*.73,crystal));
     mesh.receiveShadow=true;
     mesh.scale.setScalar(size);
     mesh.rotation.order='YXZ';
@@ -590,12 +616,49 @@ function createColony(scene, camera, food, invalidate, initial) {
     shadow.frustumCulled=false;
     scene.add(mesh,shadow);
     return {name,mesh,shadow,pose,size,x,z,yaw,rx,rz,cx:x,cz:z,tx:x,tz:z,
-      pace:0,phase:i*2.73,wait:1+i*.67,stride:0,hop:0,cooldown:range(12,31),meal:null};
+      pace:0,phase:i*2.73,wait:1+i*.67,stride:0,hop:0,cooldown:range(12,31),meal:null,
+      swim:null,swimIn:crystal ? 5 : 5.9+i*3.81,swimRise:0,swimPitch:0,swimStroke:0};
   });
   const stepAngle=(a,b)=>atan2(sin(b-a),cos(b-a));
   const inside=(s,x,z)=>hypot((x-s.cx)/s.rx,(z-s.cz)/s.rz)<1;
 
-  function behave(s,dt) {
+  function beginSwim(s) {
+    // Land in the same sandy clearing, but move farther than an escape hop.
+    let x=s.cx,z=s.cz,best=0;
+    for(let i=0;i<7;i++) {
+      const a=range(0,Math.PI*2);
+      const px=s.cx+cos(a)*s.rx*range(.58,.9);
+      const pz=s.cz+sin(a)*s.rz*range(.58,.9);
+      const d=hypot(px-s.x,pz-s.z);
+      if(d>best) { x=px; z=pz; best=d; }
+    }
+    const dx=x-s.x,dz=z-s.z;
+    s.swim={time:0,duration:range(2.05,2.9),x:s.x,z:s.z,dx,dz,
+      direction:atan2(-dz,dx),height:range(.65,1.03)};
+    s.pace=0;
+  }
+
+  function advanceSwim(s,dt) {
+    const w=s.swim;
+    w.time+=dt;
+    const t=Math.min(1,w.time/w.duration);
+    const travel=smoothstep(0,1,t);
+    const arc=sin(Math.PI*t);
+    s.x=w.x+w.dx*travel; s.z=w.z+w.dz*travel;
+    s.yaw+=stepAngle(s.yaw,w.direction)*(1-exp(-dt*6));
+    s.swimRise=w.height*arc**1.22;
+    s.swimPitch=.37*cos(Math.PI*t)*smoothstep(0,.13,t)*(1.-smoothstep(.8,1.,t));
+    s.swimStroke=smoothstep(0,.18,t)*(1.-smoothstep(.77,1.,t));
+    if(t>=1) {
+      s.swim=null; s.swimRise=s.swimPitch=s.swimStroke=0;
+      s.tx=s.x; s.tz=s.z; s.wait=range(1.8,3.9); s.swimIn=range(18,36);
+      s.cooldown=Math.max(s.cooldown,3);
+    }
+  }
+
+  function behave(s,dt,allowSwim) {
+    if(s.swim) { advanceSwim(s,dt); return; }
+    s.swimIn-=dt;
     s.wait-=dt;
     s.cooldown-=dt;
     if(s.meal && (s.meal.gone || !food.settled(s.meal))) {
@@ -604,6 +667,11 @@ function createColony(scene, camera, food, invalidate, initial) {
     if(!s.meal && !s.hop) {
       s.meal=food.pellets.find(p=>!p.gone && food.settled(p) && inside(s,p.position.x,p.position.z));
       if(s.meal) { s.tx=s.meal.position.x; s.tz=s.meal.position.z; }
+    }
+    if(s.swimIn<=0 && allowSwim && !s.meal && !s.hop) {
+      beginSwim(s);
+      advanceSwim(s,dt);
+      return;
     }
     if(s.wait<=0 && !s.meal && !s.hop) {
       const a=range(-.56,.56)+(rng()>.47?0:Math.PI);
@@ -652,11 +720,14 @@ function createColony(scene, camera, food, invalidate, initial) {
     const {x,z,yaw,mesh,size,hop,pose,shadow}=s;
     const fx=cos(yaw),fz=-sin(yaw),d=.105;
     const slope=(a,b)=>(groundHeight(x+d*a,z+d*b)-groundHeight(x-d*a,z-d*b))/(2*d);
-    const rise=hop**1.5*(1-hop)*1.55;
+    const rise=hop**1.5*(1-hop)*1.55+s.swimRise;
     mesh.position.set(x,groundHeight(x,z)+.008+rise,z);
-    mesh.rotation.set(-Math.atan(slope(-fz,fx)),yaw,Math.atan(slope(fx,fz))-rise*.63);
+    const grip=1.-smoothstep(.02,.28,s.swimRise);
+    mesh.rotation.set(-Math.atan(slope(-fz,fx))*grip,yaw,
+      Math.atan(slope(fx,fz))*grip+s.swimPitch-(rise-s.swimRise)*.63);
     mesh.updateMatrix();
-    pose.set(time+s.phase,s.stride,Math.min(1,Math.abs(s.pace)/.112),4*hop**4*(1-hop)*3);
+    pose.set(time+s.phase,s.stride,s.swim ? -s.swimStroke : Math.min(1,Math.abs(s.pace)/.112),
+      4*hop**4*(1-hop)*3+s.swimStroke*(.055+.05*sin(time*21+s.phase)));
     // Drape a soft contact shadow over the same height field as the feet.
     const p=shadow.geometry.attributes.position, base=pad.attributes.position;
     const scale=size/(1+rise*2.4);
@@ -701,8 +772,10 @@ function createColony(scene, camera, food, invalidate, initial) {
 
   // Keep the front sand visible above the toolbar. Camera changes also work when paused.
   function update(dt,time,still) {
+    let occupied=colony.some(s=>s.swim);
     for(const s of colony) {
-      if(dt) behave(s,dt);
+      if(dt) behave(s,dt,!occupied);
+      occupied=occupied || Boolean(s.swim);
       drawAnimal(s,time);
     }
     const snap=still || !dt;
